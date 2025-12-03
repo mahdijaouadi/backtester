@@ -14,7 +14,8 @@ class StrategyInterface(ABC):
         ticker: str,
         current_date: datetime,
         current_budget: float,
-        current_positions: Dict[str, Any]
+        current_positions: Dict[str, Any],
+        current_price: float
     ) -> float | None:
         """
         Get updated stop loss for a position.
@@ -24,6 +25,7 @@ class StrategyInterface(ABC):
             current_date: Current date/time
             current_budget: Current available budget
             current_positions: Dictionary of current open positions
+            current_price: Current price of the stock
             
         Returns:
             New stop loss value or None to keep current
@@ -36,7 +38,8 @@ class StrategyInterface(ABC):
         ticker: str,
         current_date: datetime,
         current_budget: float,
-        current_positions: Dict[str, Any]
+        current_positions: Dict[str, Any],
+        current_price: float
     ) -> float | None:
         """
         Get updated take profit for a position.
@@ -46,6 +49,7 @@ class StrategyInterface(ABC):
             current_date: Current date/time
             current_budget: Current available budget
             current_positions: Dictionary of current open positions
+            current_price: Current price of the stock
             
         Returns:
             New take profit value or None to keep current
@@ -58,7 +62,8 @@ class StrategyInterface(ABC):
         ticker: str,
         current_date: datetime,
         current_budget: float,
-        current_positions: Dict[str, Any]
+        current_positions: Dict[str, Any],
+        current_price: float
     ) -> int:
         """
         Determine if we should exit a position.
@@ -68,6 +73,7 @@ class StrategyInterface(ABC):
             current_date: Current date/time
             current_budget: Current available budget
             current_positions: Dictionary of current open positions
+            current_price: Current price of the stock
             
         Returns:
             1 to exit, 0 to hold
@@ -80,7 +86,8 @@ class StrategyInterface(ABC):
         ticker: str,
         current_date: datetime,
         current_budget: float,
-        current_positions: Dict[str, Any]
+        current_positions: Dict[str, Any],
+        current_price: float
     ) -> Tuple[int, int]:
         """
         Get trading signal for entering a position.
@@ -90,6 +97,7 @@ class StrategyInterface(ABC):
             current_date: Current date/time
             current_budget: Current available budget
             current_positions: Dictionary of current open positions
+            current_price: Current price of the stock
             
         Returns:
             Tuple of (enter_flag, number_of_shares)

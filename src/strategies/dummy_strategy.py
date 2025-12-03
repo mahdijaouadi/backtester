@@ -17,7 +17,8 @@ class DummyStrategy(StrategyInterface):
         ticker: str,
         current_date: datetime,
         current_budget: float,
-        current_positions: Dict
+        current_positions: Dict,
+        current_price: float
     ) -> float | None:
         """Return None to keep current stop loss."""
         return None
@@ -27,7 +28,8 @@ class DummyStrategy(StrategyInterface):
         ticker: str,
         current_date: datetime,
         current_budget: float,
-        current_positions: Dict
+        current_positions: Dict,
+        current_price: float
     ) -> float | None:
         """Return None to keep current take profit."""
         return None
@@ -37,7 +39,8 @@ class DummyStrategy(StrategyInterface):
         ticker: str,
         current_date: datetime,
         current_budget: float,
-        current_positions: Dict
+        current_positions: Dict,
+        current_price: float
     ) -> int:
         """Return 0 to never exit."""
         return 0
@@ -47,7 +50,8 @@ class DummyStrategy(StrategyInterface):
         ticker: str,
         current_date: datetime,
         current_budget: float,
-        current_positions: Dict
+        current_positions: Dict,
+        current_price: float
     ) -> Tuple[int, int]:
         """Return (0, 0) to never enter."""
         return (0, 0)

@@ -112,7 +112,8 @@ class BacktestRunner:
                     ticker=ticker,
                     current_date=timestamp,
                     current_budget=self.portfolio.get_current_budget(),
-                    current_positions=positions_dict
+                    current_positions=positions_dict,
+                    current_price=current_prices[ticker]
                 )
                 if new_sl is not None:
                     self.position_manager.update_stop_loss(ticker, new_sl)
@@ -122,7 +123,8 @@ class BacktestRunner:
                     ticker=ticker,
                     current_date=timestamp,
                     current_budget=self.portfolio.get_current_budget(),
-                    current_positions=positions_dict
+                    current_positions=positions_dict,
+                    current_price=current_prices[ticker]
                 )
                 if new_tp is not None:
                     self.position_manager.update_take_profit(ticker, new_tp)
@@ -132,7 +134,8 @@ class BacktestRunner:
                     ticker=ticker,
                     current_date=timestamp,
                     current_budget=self.portfolio.get_current_budget(),
-                    current_positions=positions_dict
+                    current_positions=positions_dict,
+                    current_price=current_prices[ticker]
                 )
                 if should_exit == 1:
                     # Execute exit at next period open (simplified: using current close)
@@ -158,7 +161,8 @@ class BacktestRunner:
                     ticker=ticker,
                     current_date=timestamp,
                     current_budget=self.portfolio.get_current_budget(),
-                    current_positions=positions_dict
+                    current_positions=positions_dict,
+                    current_price=current_prices[ticker]
                 )
                 
                 if enter_flag == 1 and shares > 0:
@@ -183,7 +187,8 @@ class BacktestRunner:
                             ticker=ticker,
                             current_date=timestamp,
                             current_budget=self.portfolio.get_current_budget(),
-                            current_positions=positions_dict
+                            current_positions=positions_dict,
+                            current_price=current_prices[ticker]
                         )
                         if new_sl is not None:
                             self.position_manager.update_stop_loss(ticker, new_sl)
@@ -192,7 +197,8 @@ class BacktestRunner:
                             ticker=ticker,
                             current_date=timestamp,
                             current_budget=self.portfolio.get_current_budget(),
-                            current_positions=positions_dict
+                            current_positions=positions_dict,
+                            current_price=current_prices[ticker]
                         )
                         if new_tp is not None:
                             self.position_manager.update_take_profit(ticker, new_tp)
