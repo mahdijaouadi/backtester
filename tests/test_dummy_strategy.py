@@ -9,8 +9,7 @@ import pandas as pd
 sys.path.insert(0, str(Path(__file__).parent / "src"))
 
 from src.core.backtest_runner import BacktestRunner
-from src.strategies.dummy_strategy import DummyStrategy
-from src.strategies.one_trade_strategy import OneTradeStrategy
+from src.strategies import DummyStrategy, OneTradeStrategy
 
 from ib_insync import IB
 
