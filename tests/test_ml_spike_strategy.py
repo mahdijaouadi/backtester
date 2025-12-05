@@ -15,14 +15,14 @@ import sys
 from pathlib import Path
 import pandas as pd
 import matplotlib.pyplot as plt
-
+import datetime as dt
 # Add src to path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from ib_insync import IB
 from src.strategies import LongVolumeSpikeStrategy
 from src.core.backtest_runner import BacktestRunner
-
+from src.data_preparation.sp500_universe import build_sp500_membership
 
 async def run_ml_spike_backtest():
     """Run backtest with ML spike strategy and print report."""
@@ -30,21 +30,22 @@ async def run_ml_spike_backtest():
     print("="*80)
     print("ML SPIKE STRATEGY BACKTEST")
     print("="*80)
-    
+    membership = build_sp500_membership()
     # Configuration
-    TICKERS = ['AAPL']  # Can add more tickers: ['AAPL', 'MSFT', 'GOOGL']
+    # print(membership.values())
+    TICKERS = [ticker.ticker for ticker in membership.values() if ticker.exit==None or (ticker.entry is not None and ticker.entry>dt.date(2024,1,1))]
     START_DATE = datetime(2019, 1, 1)
     END_DATE = datetime(2025, 12, 31)
     STARTING_BUDGET = 5000.0
-    MODEL_PATH = "ml_spike/best_model.pt"
+    MODEL_PATH = "ai_models/long_volume_spike/best_model.pt"
     
     # Strategy parameters
-    PREDICTION_THRESHOLD = 0.5
+    PREDICTION_THRESHOLD = 0.05
     POSITION_SIZE_PCT = 0.1
-    STOP_LOSS_PCT = 0.05
+    STOP_LOSS_PCT = 0.1
     
     print(f"\nConfiguration:")
-    print(f"  Tickers: {TICKERS}")
+    print(f"  Tickers: {len(TICKERS)}")
     print(f"  Period: {START_DATE.date()} to {END_DATE.date()}")
     print(f"  Starting Budget: ${STARTING_BUDGET:,.2f}")
     print(f"  Model: {MODEL_PATH}")
@@ -59,7 +60,7 @@ async def run_ml_spike_backtest():
     
     ib = IB()
     try:
-        await ib.connectAsync('127.0.0.1', 4002, clientId=2)
+        await ib.connectAsync('127.0.0.1', 4002, clientId=1)
         print("✓ Connected to IBKR on port 4002")
     except Exception as e:
         print(f"✗ Failed to connect to IBKR: {e}")

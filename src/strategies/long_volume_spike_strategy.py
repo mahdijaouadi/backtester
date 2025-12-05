@@ -3,6 +3,7 @@
 from typing import Dict, Tuple, Any, Optional
 from datetime import datetime
 from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import pandas as pd
 import numpy as np
 from ib_insync import IB
@@ -31,7 +32,7 @@ class LongVolumeSpikeStrategy(StrategyInterface):
         ib: IB,
         model_path: str,
         timeframe: str = '1d',
-        prediction_threshold: float = 0.5,
+        prediction_threshold: float = 0.05,
         position_size_pct: float = 0.1,
         stop_loss_pct: float = 0.05,
         take_profit_pct: float = 0.15,
@@ -85,18 +86,39 @@ class LongVolumeSpikeStrategy(StrategyInterface):
         Saves model inputs to disk in src/tmp/model_inputs/{ticker}/
         for scalability with many tickers.
         
+        Only computes and stores features for dates that don't already have
+        cached files on disk. This enables incremental updates.
+        
         Args:
             ticker: Stock ticker
             start_date: Backtest start date
             end_date: Backtest end date
         """
-        # Check if ticker already prepared (cache exists)
         ticker_cache_dir = self.CACHE_DIR / ticker
-        if ticker_cache_dir.exists() and ticker in self._prepared_tickers:
-            print(f"Using cached model inputs for {ticker}")
+        ticker_cache_dir.mkdir(parents=True, exist_ok=True)
+        
+        # Get existing cached dates
+        existing_dates = set()
+        if ticker_cache_dir.exists():
+            for cache_file in ticker_cache_dir.glob("*.npz"):
+                # Extract date from filename (e.g., "2023-01-15.npz" -> "2023-01-15")
+                date_str = cache_file.stem
+                try:
+                    existing_dates.add(pd.Timestamp(date_str))
+                except ValueError:
+                    continue
+        
+        # Determine which dates need to be computed
+        all_dates_in_range = pd.date_range(start=start_date, end=end_date, freq='D')
+        missing_dates = set(all_dates_in_range) - existing_dates
+        
+        if not missing_dates:
+            print(f"All dates already cached for {ticker}, skipping preparation")
+            self._prepared_tickers.add(ticker)
             return
         
-        print(f"Preparing data for {ticker} from {start_date} to {end_date}...")
+        print(f"Preparing data for {ticker}: {len(missing_dates)} new dates to cache "
+              f"({len(existing_dates)} already cached)")
         
         # Load OHLCV data
         ohlcv_data = await self.adapter.load_ohlcv(
@@ -111,17 +133,18 @@ class LongVolumeSpikeStrategy(StrategyInterface):
         # Load SPY features
         await self.adapter.load_spy_features(end_date)
         
-        # Create ticker cache directory
-        ticker_cache_dir.mkdir(parents=True, exist_ok=True)
-        
-        # Cache model inputs for all dates in the backtest period
+        # Cache model inputs only for missing dates
         features_df['date'] = pd.to_datetime(features_df['date'])
         mask = (features_df['date'] >= pd.Timestamp(start_date)) & \
                (features_df['date'] <= pd.Timestamp(end_date))
         relevant_dates = features_df[mask]['date']
         
-        cached_count = 0
-        for date in relevant_dates:
+        # Filter to only dates that need processing
+        dates_to_process = [date for date in relevant_dates if date not in existing_dates]
+        skipped_count = len(relevant_dates) - len(dates_to_process)
+        
+        def process_date(date):
+            """Process a single date and save to cache. Returns True if successful."""
             try:
                 model_input = self.adapter.get_model_input(features_df, date)
                 
@@ -135,14 +158,25 @@ class LongVolumeSpikeStrategy(StrategyInterface):
                     X_ticker_monthly=model_input['X_ticker_monthly'],
                     X_spy_daily=model_input['X_spy_daily']
                 )
-                
-                cached_count += 1
-            except (ValueError, IndexError) as e:
+                return True
+            except (ValueError, IndexError):
                 # Skip dates with insufficient history
-                continue
+                return False
+        
+        # Process dates in parallel using ThreadPoolExecutor
+        cached_count = 0
+        max_workers = min(8, len(dates_to_process)) if dates_to_process else 1
+        
+        with ThreadPoolExecutor(max_workers=max_workers) as executor:
+            futures = {executor.submit(process_date, date): date for date in dates_to_process}
+            
+            for future in as_completed(futures):
+                if future.result():
+                    cached_count += 1
         
         self._prepared_tickers.add(ticker)
-        print(f"Cached {cached_count} model inputs for {ticker} to disk")
+        print(f"Cached {cached_count} new model inputs for {ticker} "
+              f"(skipped {skipped_count} existing)")
     
     def _get_model_input(self, ticker: str, current_date: datetime) -> Optional[Dict[str, Any]]:
         """
@@ -260,8 +294,8 @@ class LongVolumeSpikeStrategy(StrategyInterface):
             
             # This is a volume spike event, run model prediction
             prediction = self.model.predict(model_input)
-            print(f"[{current_date.date()}] VOLUME SPIKE! z_vol={z_vol:.2f}, "
-                  f"intra_over_atr={intra_over_atr:.4f}, prediction={prediction:.4f}")
+            # print(f"[{current_date.date()}] VOLUME SPIKE! z_vol={z_vol:.2f}, "
+            #       f"intra_over_atr={intra_over_atr:.4f}, prediction={prediction:.4f}")
             # Entry signal: prediction exceeds threshold
             if prediction > self.prediction_threshold:
                 # Calculate position size

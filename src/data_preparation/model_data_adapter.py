@@ -53,7 +53,7 @@ class ModelDataAdapter(DataPreparationAdapter):
         
         # Load normalization stats
         if normalization_stats_path is None:
-            normalization_stats_path = "ml_spike/normalization_stats.json"
+            normalization_stats_path = "ai_models/long_volume_spike/normalization_stats.json"
         
         self.norm_stats = self._load_normalization_stats(normalization_stats_path)
         self.epsilon = 1e-6
