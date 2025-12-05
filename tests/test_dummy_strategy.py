@@ -19,7 +19,7 @@ async def main() -> None:
     # Connect to IBKR
     ib = IB()
     try:
-        await ib.connectAsync('127.0.0.1', 4002, clientId=1)
+        await ib.connectAsync('127.0.0.1', 4002, clientId=3)
         print("Connected to IBKR")
     except Exception as e:
         print(f"Failed to connect to IBKR: {e}")
@@ -31,7 +31,7 @@ async def main() -> None:
         runner = BacktestRunner(
             tickers=["SPY"],
             timeframe="1d",
-            starting_budget=10000.0,
+            starting_budget=5000.0,
             strategy=OneTradeStrategy(),
             ib=ib
         )

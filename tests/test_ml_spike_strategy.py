@@ -60,7 +60,7 @@ async def run_ml_spike_backtest():
     
     ib = IB()
     try:
-        await ib.connectAsync('127.0.0.1', 4002, clientId=1)
+        await ib.connectAsync('127.0.0.1', 4002, clientId=3)
         print("✓ Connected to IBKR on port 4002")
     except Exception as e:
         print(f"✗ Failed to connect to IBKR: {e}")
@@ -89,18 +89,11 @@ async def run_ml_spike_backtest():
         print(f"  Model loaded: {MODEL_PATH}")
         print(f"  Normalization stats loaded")
         
-        # 3. Pre-load data for all tickers
-        print(f"\n{'-'*80}")
-        print("STEP 3: Preparing Data")
-        print(f"{'-'*80}")
+
         
-        for ticker in TICKERS:
-            print(f"\nPreparing {ticker}...")
-            await strategy.prepare_for_backtest(ticker, START_DATE, END_DATE)
-        
-        # 4. Initialize backtest runner
+        # 3. Initialize backtest runner
         print(f"\n{'-'*80}")
-        print("STEP 4: Running Backtest")
+        print("STEP 3: Running Backtest")
         print(f"{'-'*80}")
         
         backtest = BacktestRunner(
@@ -110,14 +103,15 @@ async def run_ml_spike_backtest():
             strategy=strategy,
             ib=ib
         )
+        # await backtest.save_historical_data()
         
         print(f"\nStarting backtest...")
         print(f"This may take a few minutes...\n")
         
-        # 5. Run backtest
+        # 4. Run backtest
         report = await backtest.run()
         
-        # 6. Print detailed report
+        # 5. Print detailed report
         print(f"\n{'='*80}")
         print("BACKTEST RESULTS")
         print(f"{'='*80}")

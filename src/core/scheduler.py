@@ -3,6 +3,8 @@
 from typing import List, Dict, Any
 from datetime import datetime, timedelta
 import pandas as pd
+from concurrent.futures import ThreadPoolExecutor, as_completed
+import os
 from ..utils.timeframes import get_timeframe_delta
 
 
@@ -31,6 +33,7 @@ class Scheduler:
     def prepare_periods(self) -> List[Dict[str, Any]]:
         """
         Prepare periods for backtesting (last 2 years).
+        Uses multithreading for parallel date processing.
         
         Returns:
             List of period dictionaries with timestamp and prices
@@ -74,9 +77,6 @@ class Scheduler:
         max_date = max(all_dates)
         two_years_ago = max_date - timedelta(days=730)
         
-        # Filter to last 2 years and create periods
-        periods: List[Dict[str, Any]] = []
-        
         # Get all unique timestamps in the last 2 years
         period_dates = set()
         for df in dfs.values():
@@ -85,8 +85,12 @@ class Scheduler:
         
         period_dates = sorted(list(period_dates))
         
-        # Create periods
-        for date in period_dates:
+        if not period_dates:
+            return []
+        
+        # Helper function to process a single date
+        def process_date(date):
+            """Process a single date and return period dict or None."""
             prices: Dict[str, Dict[str, float]] = {}
             
             for ticker, df in dfs.items():
@@ -102,11 +106,30 @@ class Scheduler:
                         'volume': int(closest_bar['volume'])
                     }
             
-            if prices:  # Only add period if we have data for at least one ticker
-                periods.append({
-                    'timestamp': date,
-                    'prices': prices
-                })
+            if prices:
+                return {'timestamp': date, 'prices': prices}
+            return None
+        
+        # Use thread pool for parallel processing
+        max_workers = min(32, (os.cpu_count() or 4) * 4, len(period_dates))
+        
+        # Create a dict to store results with their original index for ordering
+        results_dict = {}
+        
+        with ThreadPoolExecutor(max_workers=max_workers) as executor:
+            # Submit all tasks with their index
+            future_to_idx = {
+                executor.submit(process_date, date): idx 
+                for idx, date in enumerate(period_dates)
+            }
+            
+            for future in as_completed(future_to_idx):
+                idx = future_to_idx[future]
+                result = future.result()
+                if result is not None:
+                    results_dict[idx] = result
+        
+        # Sort by original index to maintain chronological order
+        periods = [results_dict[idx] for idx in sorted(results_dict.keys())]
         
         return periods
-

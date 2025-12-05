@@ -58,50 +58,27 @@ class ModelDataAdapter(DataPreparationAdapter):
         self.norm_stats = self._load_normalization_stats(normalization_stats_path)
         self.epsilon = 1e-6
     
-    async def load_ohlcv(
+    # Data directory for historical OHLCV data
+    DATA_DIR = Path(__file__).parent.parent / "tmp" / "backtest_data"
+    
+    def load_ohlcv(
         self,
         ticker: str,
-        timeframe: str,
+        timeframe: str = '1d',
         end_date: Optional[datetime] = None
     ) -> pd.DataFrame:
-        """Load OHLCV data for the last 10 years."""
-        if self.ib is None:
-            raise ValueError("IBKR connection required. Please provide 'ib' parameter.")
-        
-        if not self.ib.isConnected():
-            raise ValueError("IBKR connection is not active")
-        
+        """Load OHLCV data from parquet files in src/tmp/backtest_data."""
         # Check cache
         cache_key = self._cache_key(ticker, timeframe)
         if cache_key in self._cached_data:
             return self._cached_data[cache_key].copy()
         
-        # Get IBKR bar size setting
-        bar_size = get_bar_size_setting(timeframe)
+        # Load from parquet file
+        parquet_path = self.DATA_DIR / f"{ticker}.parquet"
+        if not parquet_path.exists():
+            raise ValueError(f"No data file found for {ticker} at {parquet_path}")
         
-        # Format end date
-        end_datetime_str = ''
-        if end_date is not None:
-            end_datetime_str = end_date.strftime('%Y%m%d %H:%M:%S')
-        
-        # Fetch 10 years of data
-        data = await fetch_ohlcv(
-            ib=self.ib,
-            symbol=ticker,
-            endDateTime=end_datetime_str,
-            durationStr='10 Y',
-            barSizeSetting=bar_size,
-            whatToShow='TRADES',
-            useRTH=True,
-            formatDate=1,
-            keepUpToDate=False
-        )
-        
-        if not data:
-            raise ValueError(f"No data returned for {ticker}")
-        
-        # Convert to DataFrame
-        df = pd.DataFrame(data)
+        df = pd.read_parquet(parquet_path)
         df['date'] = pd.to_datetime(df['date'])
         df.set_index('date', inplace=True)
         df.sort_index(inplace=True)
@@ -214,13 +191,13 @@ class ModelDataAdapter(DataPreparationAdapter):
         
         return df
     
-    async def load_spy_features(self, end_date: Optional[datetime] = None) -> pd.DataFrame:
-        """Load and compute SPY features."""
+    def load_spy_features(self, end_date: Optional[datetime] = None) -> pd.DataFrame:
+        """Load and compute SPY features from parquet file."""
         if self._spy_features is not None:
             return self._spy_features.copy()
         
         # Load SPY OHLCV
-        spy_ohlcv = await self.load_ohlcv('SPY', '1d', end_date)
+        spy_ohlcv = self.load_ohlcv('SPY', '1d', end_date)
         spy_df = spy_ohlcv.reset_index()
         
         # Compute ATR

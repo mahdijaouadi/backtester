@@ -3,7 +3,6 @@
 from typing import Dict, Tuple, Any, Optional
 from datetime import datetime
 from pathlib import Path
-from concurrent.futures import ThreadPoolExecutor, as_completed
 import pandas as pd
 import numpy as np
 from ib_insync import IB
@@ -20,12 +19,16 @@ class LongVolumeSpikeStrategy(StrategyInterface):
     The model predicts volume spike events. This strategy:
     - Uses model predictions as entry signals
     - Enters positions when prediction score exceeds threshold
-    - Uses disk-based caching for scalability to 500+ tickers
+    - Loads historical data from src/tmp/backtest_data
+    - Computes features on-the-fly for volume spike detection
     - Implements risk management via stop loss and take profit
     """
     
-    # Cache directory for model inputs
-    CACHE_DIR = Path(__file__).parent.parent / "tmp" / "model_inputs"
+    # Data directory for historical OHLCV data
+    DATA_DIR = Path(__file__).parent.parent / "tmp" / "backtest_data"
+    
+    # Volume z-score window for spike detection
+    VOLUME_WINDOW = 20
     
     def __init__(
         self,
@@ -36,8 +39,7 @@ class LongVolumeSpikeStrategy(StrategyInterface):
         position_size_pct: float = 0.1,
         stop_loss_pct: float = 0.05,
         take_profit_pct: float = 0.15,
-        device: str = 'cpu',
-        clear_cache: bool = False
+        device: str = 'cpu'
     ):
         """
         Initialize Long Volume Spike strategy.
@@ -51,7 +53,6 @@ class LongVolumeSpikeStrategy(StrategyInterface):
             stop_loss_pct: Stop loss percentage below entry (default 0.05)
             take_profit_pct: Take profit percentage above entry (default 0.15)
             device: Device for model inference ('cpu' or 'cuda')
-            clear_cache: If True, clear existing cache on init (default False)
         """
         self.adapter = ModelDataAdapter(ib=ib)
         self.model = ModelInference(model_path, device=device)
@@ -61,183 +62,146 @@ class LongVolumeSpikeStrategy(StrategyInterface):
         self.stop_loss_pct = stop_loss_pct
         self.take_profit_pct = take_profit_pct
         
-        # Ensure cache directory exists
-        self.CACHE_DIR.mkdir(parents=True, exist_ok=True)
-        
-        # Optionally clear cache
-        if clear_cache:
-            self._clear_cache()
-        
         # Store entry prices for stop loss/take profit calculation
         self._entry_prices: Dict[str, float] = {}
         
-        # Track which tickers have been prepared
-        self._prepared_tickers: set = set()
+        # Cache for loaded OHLCV data (ticker -> DataFrame)
+        self._ohlcv_cache: Dict[str, pd.DataFrame] = {}
+        
+        # Cache for computed features (ticker -> DataFrame)
+        self._features_cache: Dict[str, pd.DataFrame] = {}
     
-    async def prepare_for_backtest(
-        self,
-        ticker: str,
-        start_date: datetime,
-        end_date: datetime
-    ) -> None:
+    def _load_ticker_data(self, ticker: str) -> Optional[pd.DataFrame]:
         """
-        Pre-load and cache all necessary data for the backtest period.
-        
-        Saves model inputs to disk in src/tmp/model_inputs/{ticker}/
-        for scalability with many tickers.
-        
-        Only computes and stores features for dates that don't already have
-        cached files on disk. This enables incremental updates.
+        Load OHLCV data for a ticker from parquet file.
         
         Args:
-            ticker: Stock ticker
-            start_date: Backtest start date
-            end_date: Backtest end date
-        """
-        ticker_cache_dir = self.CACHE_DIR / ticker
-        ticker_cache_dir.mkdir(parents=True, exist_ok=True)
-        
-        # Get existing cached dates
-        existing_dates = set()
-        if ticker_cache_dir.exists():
-            for cache_file in ticker_cache_dir.glob("*.npz"):
-                # Extract date from filename (e.g., "2023-01-15.npz" -> "2023-01-15")
-                date_str = cache_file.stem
-                try:
-                    existing_dates.add(pd.Timestamp(date_str))
-                except ValueError:
-                    continue
-        
-        # Determine which dates need to be computed
-        all_dates_in_range = pd.date_range(start=start_date, end=end_date, freq='D')
-        missing_dates = set(all_dates_in_range) - existing_dates
-        
-        if not missing_dates:
-            print(f"All dates already cached for {ticker}, skipping preparation")
-            self._prepared_tickers.add(ticker)
-            return
-        
-        print(f"Preparing data for {ticker}: {len(missing_dates)} new dates to cache "
-              f"({len(existing_dates)} already cached)")
-        
-        # Load OHLCV data
-        ohlcv_data = await self.adapter.load_ohlcv(
-            ticker=ticker,
-            timeframe=self.timeframe,
-            end_date=end_date
-        )
-        
-        # Compute features
-        features_df = self.adapter.compute_features(ohlcv_data)
-        
-        # Load SPY features
-        await self.adapter.load_spy_features(end_date)
-        
-        # Cache model inputs only for missing dates
-        features_df['date'] = pd.to_datetime(features_df['date'])
-        mask = (features_df['date'] >= pd.Timestamp(start_date)) & \
-               (features_df['date'] <= pd.Timestamp(end_date))
-        relevant_dates = features_df[mask]['date']
-        
-        # Filter to only dates that need processing
-        dates_to_process = [date for date in relevant_dates if date not in existing_dates]
-        skipped_count = len(relevant_dates) - len(dates_to_process)
-        
-        def process_date(date):
-            """Process a single date and save to cache. Returns True if successful."""
-            try:
-                model_input = self.adapter.get_model_input(features_df, date)
-                
-                # Save to disk
-                date_str = date.strftime('%Y-%m-%d')
-                cache_file = ticker_cache_dir / f"{date_str}.npz"
-                
-                np.savez_compressed(
-                    cache_file,
-                    X_ticker_daily=model_input['X_ticker_daily'],
-                    X_ticker_monthly=model_input['X_ticker_monthly'],
-                    X_spy_daily=model_input['X_spy_daily']
-                )
-                return True
-            except (ValueError, IndexError):
-                # Skip dates with insufficient history
-                return False
-        
-        # Process dates in parallel using ThreadPoolExecutor
-        cached_count = 0
-        max_workers = min(8, len(dates_to_process)) if dates_to_process else 1
-        
-        with ThreadPoolExecutor(max_workers=max_workers) as executor:
-            futures = {executor.submit(process_date, date): date for date in dates_to_process}
-            
-            for future in as_completed(futures):
-                if future.result():
-                    cached_count += 1
-        
-        self._prepared_tickers.add(ticker)
-        print(f"Cached {cached_count} new model inputs for {ticker} "
-              f"(skipped {skipped_count} existing)")
-    
-    def _get_model_input(self, ticker: str, current_date: datetime) -> Optional[Dict[str, Any]]:
-        """
-        Load cached model input from disk for a ticker at a specific date.
-        
-        Args:
-            ticker: Stock ticker
-            current_date: Date to get input for
+            ticker: Stock ticker symbol
             
         Returns:
-            Dictionary with model inputs or None if not found
+            DataFrame with OHLCV data or None if not found
         """
-        # Try different date formats
-        date_str = current_date.strftime('%Y-%m-%d')
-        cache_file = self.CACHE_DIR / ticker / f"{date_str}.npz"
+        if ticker in self._ohlcv_cache:
+            return self._ohlcv_cache[ticker]
         
-        if not cache_file.exists():
-            # Try with just the date part (no time)
-            if hasattr(current_date, 'date'):
-                date_str = current_date.date().strftime('%Y-%m-%d')
-                cache_file = self.CACHE_DIR / ticker / f"{date_str}.npz"
-        
-        if not cache_file.exists():
+        parquet_path = self.DATA_DIR / f"{ticker}.parquet"
+        if not parquet_path.exists():
+            print(f"Warning: No data file found for {ticker} at {parquet_path}")
             return None
         
-        # Load from disk
         try:
-            with np.load(cache_file) as data:
-                return {
-                    'X_ticker_daily': data['X_ticker_daily'],
-                    'X_ticker_monthly': data['X_ticker_monthly'],
-                    'X_spy_daily': data['X_spy_daily'],
-                    'date': current_date
-                }
+            df = pd.read_parquet(parquet_path)
+            df['date'] = pd.to_datetime(df['date'])
+            df = df.sort_values('date').reset_index(drop=True)
+            self._ohlcv_cache[ticker] = df
+            return df
         except Exception as e:
-            print(f"Error loading cache file {cache_file}: {e}")
+            print(f"Error loading data for {ticker}: {e}")
             return None
     
-    def _clear_cache(self, ticker: str = None) -> None:
+    def _get_features(self, ticker: str) -> Optional[pd.DataFrame]:
         """
-        Clear cached model inputs from disk.
+        Get computed features for a ticker, computing if not cached.
         
         Args:
-            ticker: If provided, only clear cache for this ticker.
-                   If None, clear all caches.
+            ticker: Stock ticker symbol
+            
+        Returns:
+            DataFrame with computed features or None if data not available
         """
-        import shutil
+        if ticker in self._features_cache:
+            return self._features_cache[ticker]
         
-        if ticker:
-            ticker_cache_dir = self.CACHE_DIR / ticker
-            if ticker_cache_dir.exists():
-                shutil.rmtree(ticker_cache_dir)
-                print(f"Cleared cache for {ticker}")
-        else:
-            if self.CACHE_DIR.exists():
-                shutil.rmtree(self.CACHE_DIR)
-                self.CACHE_DIR.mkdir(parents=True, exist_ok=True)
-                print("Cleared all model input caches")
+        ohlcv_df = self._load_ticker_data(ticker)
+        if ohlcv_df is None:
+            return None
         
-        self._prepared_tickers.clear()
+        try:
+            features_df = self.adapter.compute_features(ohlcv_df)
+            self._features_cache[ticker] = features_df
+            return features_df
+        except Exception as e:
+            print(f"Error computing features for {ticker}: {e}")
+            return None
     
+    def _compute_z_vol(self, df: pd.DataFrame, current_date: datetime) -> Optional[float]:
+        """
+        Compute volume z-score for a specific date.
+        
+        Args:
+            df: DataFrame with OHLCV data
+            current_date: Date to compute z_vol for
+            
+        Returns:
+            Volume z-score or None if date not found
+        """
+        # Find the row for current_date
+        df['date'] = pd.to_datetime(df['date'])
+        
+        # Handle both date and datetime formats
+        if hasattr(current_date, 'date'):
+            target_date = pd.Timestamp(current_date.date())
+        else:
+            target_date = pd.Timestamp(current_date)
+        
+        # Get data up to and including current_date
+        mask = df['date'].dt.date <= target_date.date()
+        df_subset = df[mask].copy()
+        
+        if len(df_subset) < self.VOLUME_WINDOW:
+            return None
+        
+        # Compute volume z-score using rolling window
+        vol_ma = df_subset['volume'].rolling(window=self.VOLUME_WINDOW, min_periods=1).mean()
+        vol_std = df_subset['volume'].rolling(window=self.VOLUME_WINDOW, min_periods=1).std()
+        
+        # Get the last row (current date)
+        current_volume = df_subset['volume'].iloc[-1]
+        current_ma = vol_ma.iloc[-1]
+        current_std = vol_std.iloc[-1]
+        
+        if current_std == 0 or pd.isna(current_std):
+            return 0.0
+        
+        z_vol = (current_volume - current_ma) / current_std
+        return z_vol
+    
+    def _get_daily_ohlc(self, ticker: str, current_date: datetime) -> Optional[Dict[str, float]]:
+        """
+        Get OHLC data for a specific date.
+        
+        Args:
+            ticker: Stock ticker symbol
+            current_date: Date to get OHLC for
+            
+        Returns:
+            Dictionary with open, high, low, close or None if not found
+        """
+        df = self._load_ticker_data(ticker)
+        if df is None:
+            return None
+        
+        # Handle both date and datetime formats
+        if hasattr(current_date, 'date'):
+            target_date = pd.Timestamp(current_date.date())
+        else:
+            target_date = pd.Timestamp(current_date)
+        
+        # Find row for current date
+        mask = df['date'].dt.date == target_date.date()
+        rows = df[mask]
+        
+        if len(rows) == 0:
+            return None
+        
+        row = rows.iloc[0]
+        return {
+            'open': float(row['open']),
+            'high': float(row['high']),
+            'low': float(row['low']),
+            'close': float(row['close']),
+            'volume': float(row['volume'])
+        }
     
     def get_trading_signal(
         self,
@@ -264,50 +228,70 @@ class LongVolumeSpikeStrategy(StrategyInterface):
             Tuple of (enter_flag, number_of_shares)
         """
         try:
-            # First, check if today is a volume spike event
-            # The model was trained only on volume spike days
-            # We need open price to check if close > open
-            # For now, we'll get it from the cached features
-            
-            # Get model input to access features
-            model_input = self._get_model_input(ticker, current_date)
-            
-            if model_input is None:
+            # print("Current Date:", current_date)
+            # 1. Load OHLCV data and get today's values
+            ohlcv_data = self._get_daily_ohlc(ticker, current_date)
+            if ohlcv_data is None:
                 return (0, 0)
             
-            # Extract features to check volume spike
-            # Features order: [intra_over_atr, gap_over_atr, z_vol, top_wedge, bottom_wedge]
-            ticker_daily = model_input.get('X_ticker_daily')  # (200, 5)
-            if ticker_daily is None:
+            daily_open = ohlcv_data['open']
+            daily_close = ohlcv_data['close']
+            
+            # 2. Load full data and compute z_vol
+            df = self._load_ticker_data(ticker)
+            if df is None:
                 return (0, 0)
             
-            # Current day is last row
-            current_features = ticker_daily[-1]
-            intra_over_atr = current_features[0]  # log(close/open) / atr
-            z_vol = current_features[2]  # Volume z-score
-            
-            is_volume_spike = (z_vol > 2.5) and (intra_over_atr > 0)
-            
-            if not is_volume_spike:
-                # Not a volume spike event, don't predict
+            z_vol = self._compute_z_vol(df, current_date)
+            if z_vol is None:
                 return (0, 0)
             
-            # This is a volume spike event, run model prediction
+            # 3. Check volume spike conditions
+            # Condition 1: Bullish day (close > open)
+            is_bullish = daily_close > daily_open
+            
+            # Condition 2: Volume spike (z_vol > 2.5)
+            is_volume_spike = z_vol > 2.5
+            
+            if not is_bullish or not is_volume_spike:
+                # Not a valid volume spike event, don't predict
+                return (0, 0)
+            
+            # 4. Valid volume spike detected - prepare features and model input
+            features_df = self._get_features(ticker)
+            if features_df is None:
+                return (0, 0)
+            
+            # 5. Load SPY features if not already loaded
+            try:
+                if self.adapter._spy_features is None:
+                    self.adapter.load_spy_features()
+            except Exception as e:
+                print(f"Error loading SPY features: {e}")
+                return (0, 0)
+            
+            # 6. Get model input for current date
+            try:
+                model_input = self.adapter.get_model_input(features_df, current_date)
+            except (ValueError, IndexError) as e:
+                # Insufficient history for model input
+                return (0, 0)
+            
+            # 7. Run model prediction
             prediction = self.model.predict(model_input)
-            # print(f"[{current_date.date()}] VOLUME SPIKE! z_vol={z_vol:.2f}, "
-            #       f"intra_over_atr={intra_over_atr:.4f}, prediction={prediction:.4f}")
-            # Entry signal: prediction exceeds threshold
+            
+            # 8. Entry signal: prediction exceeds threshold
             if prediction > self.prediction_threshold:
                 # Calculate position size
-                # position_value = current_budget * self.position_size_pct
-                position_value = 500
+                position_value = 500  # Fixed position size for now
                 shares = int(position_value / current_price)
                 
                 if shares > 0:
                     # Store entry price for stop loss/take profit
                     self._entry_prices[ticker] = current_price
                     
-                    print(f"[{current_date.date()}] {ticker} VOLUME SPIKE DETECTED! "
+                    print(f"[{current_date.date() if hasattr(current_date, 'date') else current_date}] "
+                          f"{ticker} VOLUME SPIKE DETECTED! "
                           f"z_vol={z_vol:.2f}, prediction={prediction:.4f}, "
                           f"BUY {shares} shares @ ${current_price:.2f}")
                     

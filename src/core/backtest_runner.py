@@ -2,6 +2,7 @@
 
 from typing import List, Dict, Any, Optional
 from datetime import datetime
+import datetime as dt
 from ib_insync import IB
 from ..data.ibkr_data_fetcher import fetch_ohlcv
 from ..utils.timeframes import get_bar_size_setting
@@ -11,6 +12,7 @@ from .portfolio import Portfolio
 from .execution import ExecutionEngine
 from .scheduler import Scheduler
 from .report import ReportBuilder
+import asyncio
 
 
 class BacktestRunner:
@@ -44,6 +46,8 @@ class BacktestRunner:
         self.starting_budget = starting_budget
         self.strategy = strategy
         self.ib = ib
+        self.start_date = dt.date(2018,12,1)
+        self.end_date = dt.date(2025,12,1)
         
         # Initialize components
         self.position_manager = PositionManager()
@@ -61,16 +65,15 @@ class BacktestRunner:
         Returns:
             Complete backtest report dictionary
         """
-        # Fetch historical data
-        historical_data = await self._fetch_historical_data()
+        # Load historical data from parquet files
+        historical_data = self.load_historical_data()
         
         # Check if we got any data
         if not historical_data:
             raise ValueError(
-                "No historical data fetched for any ticker. "
-                "Check IBKR connection and data permissions."
+                "No historical data loaded for any ticker. "
+                "Run save_historical_data() first to fetch and save data."
             )
-        
         # Prepare periods (last 2 years)
         scheduler = Scheduler(
             timeframe=self.timeframe,
@@ -78,7 +81,6 @@ class BacktestRunner:
             historical_data=historical_data
         )
         periods = scheduler.prepare_periods()
-        
         if not periods:
             raise ValueError(
                 "No periods available for backtesting. "
@@ -215,13 +217,49 @@ class BacktestRunner:
         report = self.report_builder.build_report()
         return report
     
-    async def _fetch_historical_data(self) -> Dict[str, List[Dict[str, Any]]]:
+    def load_historical_data(self) -> Dict[str, List[Dict[str, Any]]]:
         """
-        Fetch historical data for all tickers.
+        Load historical data for all tickers from parquet files in src/tmp/backtest_data.
         
         Returns:
             Dictionary of historical data by ticker
         """
+        import pandas as pd
+        from pathlib import Path
+        
+        historical_data: Dict[str, List[Dict[str, Any]]] = {}
+        data_dir = Path(__file__).parent.parent / 'tmp' / 'backtest_data'
+        
+        for ticker in self.tickers:
+            try:
+                parquet_path = data_dir / f'{ticker}.parquet'
+                if not parquet_path.exists():
+                    print(f"Warning: No data file found for {ticker} at {parquet_path}")
+                    continue
+                
+                df = pd.read_parquet(parquet_path)
+                
+                # Convert DataFrame to list of dictionaries
+                df['date'] = pd.to_datetime(df['date'])
+                data = df.to_dict('records')
+                historical_data[ticker] = data
+                print(f"Loaded {len(data)} records for {ticker}")
+                
+            except Exception as e:
+                print(f"Warning: Failed to load data for {ticker}: {e}")
+                continue
+        
+        return historical_data
+
+    async def save_historical_data(self):
+        """
+        Fetch historical data for all tickers using self.start_date and self.end_date,
+        and save each ticker's data as a parquet file in src/tmp/backtest_data.
+        """
+        import os
+        import pandas as pd
+        from pathlib import Path
+        
         if self.ib is None:
             raise ValueError(
                 "IBKR connection required. Please provide 'ib' parameter "
@@ -231,18 +269,33 @@ class BacktestRunner:
         if not self.ib.isConnected():
             raise ValueError("IBKR connection is not active")
         
-        historical_data: Dict[str, List[Dict[str, Any]]] = {}
         bar_size = get_bar_size_setting(self.timeframe)
         
-        # Fetch 2+ years of data (IBKR requires 'Y' for durations > 365 days)
-        duration = '2 Y'
+        # Calculate duration from start_date and end_date
+        duration_days = (self.end_date - self.start_date).days
+        if duration_days > 365:
+            # IBKR requires 'Y' for durations > 365 days
+            duration_years = duration_days // 365
+            if duration_days % 365 > 0:
+                duration_years += 1
+            duration = f'{duration_years} Y'
+        else:
+            duration = f'{duration_days} D'
+        
+        # Format end_date for IBKR (YYYYMMDD HH:MM:SS format)
+        end_datetime = datetime.combine(self.end_date, datetime.max.time())
+        end_datetime_str = end_datetime.strftime('%Y%m%d %H:%M:%S')
+        
+        # Create output directory
+        output_dir = Path(__file__).parent.parent / 'tmp' / 'backtest_data'
+        output_dir.mkdir(parents=True, exist_ok=True)
         
         for ticker in self.tickers:
             try:
                 data = await fetch_ohlcv(
                     ib=self.ib,
                     symbol=ticker,
-                    endDateTime='',
+                    endDateTime=end_datetime_str,
                     durationStr=duration,
                     barSizeSetting=bar_size,
                     whatToShow='TRADES',
@@ -250,10 +303,17 @@ class BacktestRunner:
                     formatDate=1,
                     keepUpToDate=False
                 )
-                historical_data[ticker] = data
+                
+                # Convert to DataFrame and filter by date range
+                df = pd.DataFrame(data)
+                df['date'] = pd.to_datetime(df['date'])
+                df = df[(df['date'].dt.date >= self.start_date) & (df['date'].dt.date <= self.end_date)]
+                
+                # Save as parquet
+                output_path = output_dir / f'{ticker}.parquet'
+                df.to_parquet(output_path, index=False)
+                print(f"Saved {ticker} data to {output_path}")
+                await asyncio.sleep(1)
             except Exception as e:
                 print(f"Warning: Failed to fetch data for {ticker}: {e}")
                 continue
-        
-        return historical_data
-
